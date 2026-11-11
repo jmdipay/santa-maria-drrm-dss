@@ -8,11 +8,11 @@ A successful local build is not a deployed or connected database. GitHub, Vercel
 
 1. Create or select the intended project in [Firebase Console](https://console.firebase.google.com/).
 2. Register a Web app. Copy its web config identifiers to `.env.local`, using `.env.example` as the list of supported keys.
-3. In Authentication, enable the Email/Password sign-in provider. There is no public self-registration screen; administrators provision staff accounts.
+3. Enable the Email/Password sign-in provider with `firebase deploy --only auth --project YOUR_PROJECT_ID`, using the included `firebase.json`, or enable it in Firebase Console. There is no public self-registration screen; administrators provision staff accounts.
 4. Create the default Cloud Firestore database in production mode, choosing the appropriate region before creating it.
 5. Obtain server credentials for the intended Firebase project and keep them private. Set `FIREBASE_SERVICE_ACCOUNT_JSON` to the complete service-account JSON, or set `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`. `FIREBASE_PROJECT_ID` must match that project. In Vercel, store these as sensitive environment variables; never place them in web source or commit them to GitHub.
 6. Optional: provision Firebase Storage for document/evidence uploads, then set its exact bucket name as `FIREBASE_STORAGE_BUCKET`. Storage availability or its billing requirements depend on the Firebase project. Do not enable a paid plan automatically.
-7. Apply `firestore.rules` and, if Storage is provisioned, `storage.rules`. Using a signed-in Firebase CLI: `firebase deploy --only firestore --project YOUR_PROJECT_ID`, then `firebase deploy --only storage --project YOUR_PROJECT_ID` if applicable. These are server-mediated deny-all client rules; they do not grant the Admin SDK access. The service account's IAM permissions control server access.
+7. Apply `firestore.rules` and the Auth provider configuration using a signed-in Firebase CLI: `firebase deploy --only "firestore,auth" --project YOUR_PROJECT_ID`. If Storage is provisioned, also run `firebase deploy --only storage --project YOUR_PROJECT_ID`. These are server-mediated deny-all client rules; they do not grant the Admin SDK access. The service account's IAM permissions control server access.
 
 `FIREBASE_AUTH_DOMAIN` can use the web app value from Firebase. Add `localhost` and the final Vercel production domain under Authentication's authorized domains as needed for password action links and supported sign-in flows.
 
