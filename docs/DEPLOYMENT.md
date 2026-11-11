@@ -47,7 +47,7 @@ Commit the Node source, `web/`, `server/`, `scripts/`, lockfile, Firebase rule f
 ## 4. Import and deploy on Vercel
 
 1. Sign in to [Vercel](https://vercel.com/) and import the GitHub repository.
-2. Use this project's root directory and Node.js runtime. The tracked `vercel.json` selects framework **Other** (`null`), build command `npm run build`, static output `public`, and one Node function at `api/index.js`. Keep those settings; do not select PHP or an unrelated framework. The API rewrite targets `/api/index.js` explicitly. The application uses hash navigation (`/#/...`), so it does not need an HTML rewrite that could swallow an API or missing-asset request.
+2. Use this project's root directory and Node.js runtime. The tracked `vercel.json` selects framework **Other** (`null`), build command `npm run build`, static output `public`, and one Node function at `api/index.js`. Keep those settings. Its ordered `routes` preserve response headers, send `/api` requests to `/api/index.js`, block `/data` with 404, serve `/` as `index.html`, then check existing files before returning 404 for unmatched paths. Hash navigation (`/#/...`) needs no fallback to `index.html` for other paths.
 3. Set the same Firebase environment variables in Vercel for Production and for any Preview environment that should access a database. Prefer a separate test project for previews. Store service-account credentials as sensitive variables.
 4. Deploy. Confirm the build completes and visit the returned production URL.
 5. Add the production host to Firebase Authentication's authorized domains where required. If environment variables change, redeploy so the runtime receives them.
@@ -56,7 +56,7 @@ Vercel hosts the Node API and browser assets. Firestore persists records between
 
 The build refuses Vercel deployment if legacy `public/data/` snapshots are still present in the uploaded checkout. It leaves those files intact during local builds. Keep `.gitignore` and `.vercelignore` exclusions; never force-add that directory. The API function keeps the request's `/api/...` path for Express routing. Static HTML, JavaScript, CSS, images, and downloads are served from `public/` by Vercel's static layer, rather than by the function.
 
-After deployment, verify `GET /api/config` returns JSON and `GET /api/health` returns the application's health response if that endpoint is enabled. Confirm `GET /api/not-a-route` produces an API error rather than `index.html`, and requesting `/data/realtime_source_status.json` returns 404. These production routing checks require an actual linked Vercel project; a local Node build cannot prove a remote deployment succeeds.
+After deployment, verify `/` and `/app.js` return the page and JavaScript, `GET /api/config` returns JSON, and `GET /api/health` returns the application's health response. Confirm `GET /api/not-a-route` produces a JSON API error (401 without authentication), and `/data/realtime_source_status.json`, `/missing-file.js`, and `/missing-page` return 404. These production routing checks require an actual linked Vercel project; a local Node build cannot prove a remote deployment succeeds.
 
 ## 5. Verify the production workflows
 
