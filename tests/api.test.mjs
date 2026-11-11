@@ -60,14 +60,20 @@ async function fixture(t) {
     {id: 'evaluator', role: 'evaluator', status: 'Active', full_name: 'Test Evaluator'},
     {id: 'inactive', role: 'evaluator', status: 'Inactive'},
     {id: 'unknownrole', role: 'owner', status: 'Active'},
+    {id: 'regular', email: 'regular@example.test', role: 'user', barangay_id: '1', status: 'Active', full_name: 'Regular User'},
+    {id: 'inactive-regular', role: 'user', status: 'Inactive', full_name: 'Inactive User'},
   ];
   records.incidents = [
     {id: 'incident-1', barangay_id: '1', incident_title: 'First barangay record', hazard_type_id: '1', status: 'Verified'},
     {id: 'incident-2', barangay_id: '2', incident_title: 'Second barangay record', hazard_type_id: '1', status: 'Verified'},
   ];
   const db = new MemoryFirestore(records);
-  const auth = {verifyIdToken: async token => {
+  const verifiedTokens = [];
+  const auth = {verifyIdToken: async (token, checkRevoked) => {
+    verifiedTokens.push({token, checkRevoked});
     if (token === 'expired') throw new Error('Expired test token');
+    if (token === 'registration-token') return {uid: 'new-user', email: 'new-user@example.test', role: 'super_admin'};
+    if (token === 'no-email') return {uid: 'email-less-user'};
     return {uid: token, email: `${token}@example.test`};
   }};
   const app = createApp({servicesProvider: async () => ({db, auth, bucket: null}), statusProvider: () => ({configured: true, firebase: {projectId: 'test-only'}})});
@@ -87,14 +93,131 @@ async function fixture(t) {
     try { data = JSON.parse(text); } catch { data = text; }
     return {status: response.status, data, headers: response.headers};
   };
-  return {db, request};
+  return {db, request, verifiedTokens};
 }
+
+test('HTTP registration binds a regular profile to verified Firebase identity and ignores privileged claims', async t => {
+  const {request, db, verifiedTokens} = await fixture(t);
+  const response = await request('/api/register', {
+    token: 'registration-token', method: 'POST',
+    body: {full_name: '  Newly Registered User  ', barangay_id: '1', contact_number: '  09123456789  '},
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.data));
+  assert.equal(response.data.user.uid, 'new-user');
+  assert.equal(response.data.user.email, 'new-user@example.test');
+  assert.equal(response.data.user.role, 'user');
+  assert.equal(response.data.user.status, 'Active');
+  const profile = db.rows('users').get('new-user');
+  assert.equal(profile.full_name, 'Newly Registered User');
+  assert.equal(profile.contact_number, '09123456789');
+  assert.equal(profile.barangay_id, '1');
+  assert.equal(profile.email, 'new-user@example.test');
+  assert.equal(profile.role, 'user');
+  assert.equal(profile.password, undefined);
+  assert.equal(db.rows('users').has('registration-token'), false);
+  assert.deepEqual(verifiedTokens[0], {token: 'registration-token', checkRevoked: true});
+  assert.equal((await request('/api/me', {token: 'registration-token'})).data.user.role, 'user');
+  assert.ok(db.rows('audit_logs').size > 0);
+});
+
+test('HTTP registration requires an authenticated email identity and rejects privilege fields without creating profiles', async t => {
+  const {request, db} = await fixture(t);
+  const initialCount = db.rows('users').size;
+  for (const token of [null, 'expired']) {
+    const response = await request('/api/register', {token, method: 'POST', body: {full_name: 'New User'}});
+    assert.equal(response.status, 401, JSON.stringify(response.data));
+  }
+  const noEmail = await request('/api/register', {token: 'no-email', method: 'POST', body: {full_name: 'New User'}});
+  assert.equal(noEmail.status, 400, JSON.stringify(noEmail.data));
+  for (const [field, value] of Object.entries({role: 'super_admin', status: 'Active', uid: 'admin', email: 'admin@example.test', password: 'unused-test-password'})) {
+    const response = await request('/api/register', {token: 'registration-token', method: 'POST', body: {full_name: 'New User', [field]: value}});
+    assert.equal(response.status, 400, `${field}: ${JSON.stringify(response.data)}`);
+  }
+  assert.equal(db.rows('users').size, initialCount);
+  assert.equal(db.rows('users').has('new-user'), false);
+  assert.equal(db.rows('users').has('email-less-user'), false);
+});
+
+test('HTTP registration validates profile fields and accepts only active barangays', async t => {
+  const {request, db} = await fixture(t);
+  db.rows('barangays').set('inactive-barangay', {name: 'Inactive barangay', status: 'Inactive'});
+  for (const body of [
+    {}, {full_name: ' '}, {full_name: 'A'}, {full_name: 'A'.repeat(101)},
+    {full_name: 'New User', contact_number: '1'.repeat(31)},
+    {full_name: 'New User', contact_number: {}},
+    {full_name: 'New User', barangay_id: 'inactive-barangay'},
+  ]) {
+    const response = await request('/api/register', {token: 'registration-token', method: 'POST', body});
+    assert.equal(response.status, 400, JSON.stringify(response.data));
+  }
+  const missingBarangay = await request('/api/register', {token: 'registration-token', method: 'POST', body: {full_name: 'New User', barangay_id: 'no-such-barangay'}});
+  assert.equal(missingBarangay.status, 404, JSON.stringify(missingBarangay.data));
+  assert.equal(db.rows('users').has('new-user'), false);
+  const optionalBarangay = await request('/api/register', {token: 'registration-token', method: 'POST', body: {full_name: 'New User'}});
+  assert.equal(optionalBarangay.status, 201, JSON.stringify(optionalBarangay.data));
+  assert.equal(optionalBarangay.data.user.barangay_id, null);
+});
+
+test('HTTP repeated registration preserves existing profile and administrator privileges without reactivating blocked users', async t => {
+  const {request, db} = await fixture(t);
+  const before = clone(db.rows('users').get('admin'));
+  const existing = await request('/api/register', {token: 'admin', method: 'POST', body: {full_name: 'Replacement name', barangay_id: '2'}});
+  assert.equal(existing.status, 200, JSON.stringify(existing.data));
+  assert.equal(existing.data.user.role, 'super_admin');
+  assert.deepEqual(db.rows('users').get('admin'), before);
+  const body = {full_name: 'First registration', barangay_id: '1'};
+  assert.equal((await request('/api/register', {token: 'registration-token', method: 'POST', body})).status, 201);
+  const registered = clone(db.rows('users').get('new-user'));
+  const retried = await request('/api/register', {token: 'registration-token', method: 'POST', body: {full_name: 'Retry name', barangay_id: '2'}});
+  assert.equal(retried.status, 200, JSON.stringify(retried.data));
+  assert.deepEqual(db.rows('users').get('new-user'), registered);
+  for (const token of ['inactive', 'inactive-regular', 'unknownrole']) {
+    const previous = clone(db.rows('users').get(token));
+    const response = await request('/api/register', {token, method: 'POST', body: {full_name: 'Attempted reactivation'}});
+    assert.equal(response.status, 403, JSON.stringify(response.data));
+    assert.deepEqual(db.rows('users').get(token), previous);
+  }
+});
+
+test('HTTP regular users can update their own contact profile but cannot read or change staff records', async t => {
+  const {request, db} = await fixture(t);
+  const token = 'regular';
+  assert.equal((await request('/api/me', {token})).data.user.role, 'user');
+  const updated = await request('/api/me', {token, method: 'PATCH', body: {full_name: 'Updated User', contact_number: '09123456789'}});
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  assert.equal(db.rows('users').get(token).full_name, 'Updated User');
+  for (const [field, value] of Object.entries({role: 'super_admin', email: 'admin@example.test', status: 'Inactive', barangay_id: '2', uid: 'admin'})) {
+    const response = await request('/api/me', {token, method: 'PATCH', body: {[field]: value}});
+    assert.equal(response.status, 400, `${field}: ${JSON.stringify(response.data)}`);
+  }
+  for (const path of ['/api/modules', '/api/references', '/api/records/incidents', '/api/assessments', '/api/analytics', '/api/users', '/api/documents', '/api/reports?type=evacuation_centers', '/api/notifications']) {
+    const response = await request(path, {token});
+    assert.equal(response.status, 403, `${path}: ${JSON.stringify(response.data)}`);
+    assert.equal(response.data.code, 'STAFF_ACCESS_REQUIRED');
+  }
+  for (const [path, method, body] of [
+    ['/api/users', 'POST', {email: 'created@example.test', full_name: 'Unauthorized Admin', role: 'super_admin'}],
+    ['/api/users/officer', 'PATCH', {role: 'super_admin'}],
+    ['/api/records/incidents', 'POST', {record: {incident_title: 'Unauthorized incident'}}],
+    ['/api/records/incidents/incident-1', 'PATCH', {record: {incident_title: 'Unauthorized edit'}}],
+  ]) {
+    const response = await request(path, {token, method, body});
+    assert.equal(response.status, 403, `${path}: ${JSON.stringify(response.data)}`);
+  }
+  assert.equal(db.rows('users').get('regular').role, 'user');
+  assert.equal(db.rows('users').get('officer').role, 'barangay_officer');
+  assert.equal(db.rows('incidents').size, 2);
+  assert.equal(db.rows('incidents').get('incident-1').incident_title, 'First barangay record');
+  assert.equal((await request('/api/public', {token})).status, 200);
+  assert.equal((await request('/api/config', {token})).status, 200);
+});
 
 test('HTTP auth rejects missing, expired, inactive, missing-profile, and unknown-role identities', async t => {
   const {request} = await fixture(t);
   for (const [token, expected] of [[null, 401], ['expired', 401], ['inactive', 403], ['missing-user', 403], ['unknownrole', 403]]) {
     const response = await request('/api/me', {token});
     assert.equal(response.status, expected, `${token}: ${JSON.stringify(response.data)}`);
+    if (token === 'missing-user') assert.equal(response.data.code, 'REGISTRATION_REQUIRED');
   }
   assert.equal((await request('/api/me')).data.user.barangay_id, '1');
 });

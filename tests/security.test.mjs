@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertRole, assertScope, scopeRecords, validateRecord, csvText} from '../server/security.js';
+import {ROLES, ADMINS, assertRole, assertScope, scopeRecords, validateRecord, csvText} from '../server/security.js';
 
 const officer = {role: 'barangay_officer', barangay_id: '1'};
 const schema = {fields: {
@@ -10,6 +10,13 @@ const schema = {fields: {
   status: {type: 'select', options: [{value: '1', label: 'Active'}, {value: '0', label: 'Archived'}]},
 }};
 const rejected = fn => assert.throws(fn, error => error.status === 400);
+
+test('regular accounts are valid users but are never administrator roles', () => {
+  assert.ok(ROLES.includes('user'));
+  assert.equal(ADMINS.includes('user'), false);
+  assert.throws(() => assertRole({role: 'user'}, ADMINS), error => error.status === 403);
+  assert.throws(() => assertRole({role: 'user'}, ['barangay_officer', 'evaluator']), error => error.status === 403);
+});
 
 test('roles and barangay scope reject cross-barangay access', () => {
   assert.doesNotThrow(() => assertRole(officer, ['barangay_officer']));

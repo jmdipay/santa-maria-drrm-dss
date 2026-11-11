@@ -8,7 +8,7 @@ A successful local build is not a deployed or connected database. GitHub, Vercel
 
 1. Create or select the intended project in [Firebase Console](https://console.firebase.google.com/).
 2. Register a Web app. Copy its web config identifiers to `.env.local`, using `.env.example` as the list of supported keys.
-3. Enable the Email/Password sign-in provider with `firebase deploy --only auth --project YOUR_PROJECT_ID`, using the included `firebase.json`, or enable it in Firebase Console. There is no public self-registration screen; administrators provision staff accounts.
+3. Enable the Email/Password sign-in provider with `firebase deploy --only auth --project YOUR_PROJECT_ID`, using the included `firebase.json`, or enable it in Firebase Console. Public registration creates regular User accounts; administrators assign staff and administrator roles separately.
 4. Create the default Cloud Firestore database in production mode, choosing the appropriate region before creating it.
 5. Obtain server credentials for the intended Firebase project and keep them private. Set `FIREBASE_SERVICE_ACCOUNT_JSON` to the complete service-account JSON, or set `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY`. `FIREBASE_PROJECT_ID` must match that project. In Vercel, store these as sensitive environment variables; never place them in web source or commit them to GitHub.
 6. Optional: provision Firebase Storage for document/evidence uploads, then set its exact bucket name as `FIREBASE_STORAGE_BUCKET`. Storage availability or its billing requirements depend on the Firebase project. Do not enable a paid plan automatically.
@@ -61,6 +61,7 @@ After deployment, verify `/` and `/app.js` return the page and JavaScript, `GET 
 ## 5. Verify the production workflows
 
 - Open public pages at a narrow mobile width; verify the menu, readable forms, and horizontal scrolling for wide tables.
+- Register a disposable regular User account at `/#/register`, then sign out and sign back in. Verify its profile and public information are available, while staff records, user management, reports, and other privileged APIs remain forbidden.
 - Sign in with the new administrator, create a staff user, and deliver its generated setup link privately. Verify the intended role and barangay access.
 - Create and edit a non-sensitive test incident, evacuation center, equipment record, and an assessment. Submit and review the assessment using the appropriate accounts.
 - Confirm risk analytics show missing-data warnings when records are incomplete and that exports work for authorized users.

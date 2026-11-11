@@ -109,15 +109,60 @@ export function createApp({ servicesProvider = getServices, statusProvider = get
     res.json({ configured: true, ...Object.fromEntries(names.map(name => [name,publicProjection(name,data[name])])) });
   });
 
+  async function authenticatedIdentity(req) {
+    const token = req.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
+    if (!token) throw httpError(401, 'Sign in to continue.');
+    const services = await servicesProvider();
+    let decoded;
+    try { decoded = await services.auth.verifyIdToken(token, true); } catch { throw httpError(401,'Your session has expired. Sign in again.'); }
+    return { services, decoded };
+  }
+  app.post('/api/register', async (req,res) => {
+    const { services: { db }, decoded } = await authenticatedIdentity(req);
+    const input = validateRecord(req.body, { fields: { full_name: { required: true }, barangay_id: {}, contact_number: {} } });
+    if (typeof req.body.full_name !== 'string' || input.full_name.length < 2 || input.full_name.length > 100) {
+      throw httpError(400, 'Enter your full name using 2 to 100 characters.');
+    }
+    for (const field of ['barangay_id', 'contact_number']) {
+      if (req.body[field] !== undefined && req.body[field] !== null && typeof req.body[field] !== 'string') throw httpError(400, `Invalid field: ${field}`);
+    }
+    if (input.contact_number?.length > 30) throw httpError(400, 'Use at most 30 characters for your contact number.');
+    if (typeof decoded.email !== 'string' || decoded.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(decoded.email)) {
+      throw httpError(400, 'Register with an email address and password.');
+    }
+    if (input.barangay_id) {
+      const barangay = await read(db, 'barangays', input.barangay_id);
+      if (barangay.status !== 'Active') throw httpError(400, 'Select an active barangay.');
+    }
+    let result, created = false;
+    await db.runTransaction(async transaction => {
+      const ref = db.collection('users').doc(decoded.uid);
+      const snapshot = await transaction.get(ref);
+      if (snapshot.exists) {
+        const existing = snapshot.data();
+        if (existing.deleted_at || existing.status !== 'Active' || !ROLES.includes(existing.role)) throw httpError(403, 'Your account is inactive or has no valid role.');
+        if (existing.role === 'barangay_officer' && !existing.barangay_id) throw httpError(403, 'An administrator must assign your barangay.');
+        result = safeUser(decoded.uid, { ...existing, email: decoded.email });
+        created = false;
+        return;
+      }
+      const timestamp = iso();
+      const profile = { uid: decoded.uid, email: decoded.email, full_name: input.full_name, role: 'user',
+        barangay_id: input.barangay_id || null, contact_number: input.contact_number || '', status: 'Active',
+        created_at: timestamp, updated_at: timestamp };
+      result = safeUser(decoded.uid, profile);
+      transaction.create(ref, profile);
+      transaction.set(auditRef(db), auditEntry(result, 'register', 'users', decoded.uid));
+      created = true;
+    });
+    res.status(created ? 201 : 200).json({ user: result });
+  });
+
   app.use('/api', async (req,_res,next) => {
     try {
-      const token = req.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
-      if (!token) throw httpError(401, 'Sign in to continue.');
-      const services = await servicesProvider();
-      let decoded;
-      try { decoded = await services.auth.verifyIdToken(token, true); } catch { throw httpError(401,'Your session has expired. Sign in again.'); }
+      const { services, decoded } = await authenticatedIdentity(req);
       const snapshot = await services.db.collection('users').doc(decoded.uid).get();
-      if (!snapshot.exists) throw httpError(403, 'Your account needs an administrator-assigned role.');
+      if (!snapshot.exists) throw httpError(403, 'Complete your account registration to continue.', 'REGISTRATION_REQUIRED');
       const profile = snapshot.data();
       if (profile.status !== 'Active' || !ROLES.includes(profile.role)) throw httpError(403, 'Your account is inactive or has no valid role.');
       if (profile.role === 'barangay_officer' && !profile.barangay_id) throw httpError(403, 'An administrator must assign your barangay.');
@@ -131,6 +176,10 @@ export function createApp({ servicesProvider = getServices, statusProvider = get
     const record = validateRecord(req.body, { fields: { full_name: { required:true }, contact_number:{} } }, {partial:true});
     await save(req.services.db,req.user,'users',req.user.uid,{...record,updated_at:iso()});
     res.json({ user: {...req.user,...record} });
+  });
+  app.use('/api', (req,_res,next) => {
+    if (req.user.role === 'user') return next(httpError(403, 'This area is for authorized staff.', 'STAFF_ACCESS_REQUIRED'));
+    next();
   });
   app.get('/api/modules', (req,res) => res.json({ modules: Object.entries(modules)
     .filter(([,schema]) => schema.roles.includes(req.user.role)).map(([key,schema]) => ({...schema,key})) }));

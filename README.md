@@ -18,6 +18,16 @@ Open http://localhost:3000. Without Firebase configuration, public information
 is available and the application shows its setup status. Operational features
 require the actual Firebase project. There are no default production passwords.
 
+## Accounts
+
+Visitors can create a regular **User** account at `/#/register` with their name,
+email address, and password. They can view public preparedness information and
+manage their own profile. Registration never grants staff or administrator access.
+
+The existing administrator manages accounts under **Authorized Users** and can
+assign staff roles when needed. Administrators retain the operational dashboard,
+records, assessments, and reporting tools.
+
 ## Connect Firebase and deploy
 
 Follow [the deployment guide](docs/DEPLOYMENT.md) for Firebase project creation,

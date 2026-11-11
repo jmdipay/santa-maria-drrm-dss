@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
 import {computePreparednessScore, computeRiskScore, preparednessClassification, riskClassification} from '../server/domain/scoring.js';
 import {seedCollections} from '../server/domain/seed.js';
 import {modules} from '../server/domain/modules.js';
@@ -61,15 +60,22 @@ test('SQL parser handles string delimiters and rejects executable expressions', 
   assert.throws(() => parseSqlInserts('INSERT INTO incidents (id) VALUES (SLEEP(1));'), /Unsupported/);
 });
 
-test('seed and migration exclude credentials and demonstration operations', async () => {
+test('seed and migration exclude credentials and demonstration operations', () => {
   assert.equal(seedCollections.barangays.length, 24);
   assert.equal(seedCollections.assessment_questions.length, 24);
   assert.ok(!('users' in seedCollections));
   assert.ok(!('incidents' in seedCollections));
-  const sql = await readFile(new URL('../database/santa_maria_drrm.sql', import.meta.url), 'utf8');
+  const sql = `
+    INSERT INTO barangays (id,name,status,password) VALUES (1,'Fixture Barangay','Active','excluded-value');
+    INSERT INTO assessment_questions (id,question_text,max_score,weight) VALUES (1,'Fixture question',4,1);
+    INSERT INTO users (id,email,password) VALUES (1,'fixture@example.test','excluded-value');
+    INSERT INTO incidents (id,incident_title,barangay_id) VALUES (1,'Fixture incident one',1),(2,'Fixture incident two',1);
+  `;
   const data = prepareMigration(sql);
-  assert.equal(data.barangays.length, 24);
-  assert.equal(data.assessment_questions.length, 24);
+  assert.equal(data.barangays.length, 1);
+  assert.equal(data.assessment_questions.length, 1);
+  assert.equal(data.barangays[0].password, undefined);
+  assert.equal(data.users, undefined);
   assert.throws(() => prepareMigration(sql, {tables: ['users']}), /cannot be imported/);
   assert.throws(() => prepareMigration(sql, {tables: ['incidents']}), /include-operational/);
   const operational = prepareMigration(sql, {tables: ['incidents'], includeOperational: true});

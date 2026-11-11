@@ -1,4 +1,4 @@
-export const ROLES = ['super_admin', 'mdrrmo_admin', 'evaluator', 'barangay_officer'];
+export const ROLES = ['super_admin', 'mdrrmo_admin', 'evaluator', 'barangay_officer', 'user'];
 export const ADMINS = ['super_admin', 'mdrrmo_admin'];
 export function httpError(status, message, code) {
   return Object.assign(new Error(message), { status, code, expose: true });

@@ -1,9 +1,9 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, updateProfile, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from 'firebase/auth';
 
 const root = document.getElementById('app');
-const state = { config: null, auth: null, firebaseUser: null, user: null, authReady: false, authError: '', public: {}, publicError: '', modules: [], references: {}, view: {}, renderId: 0 };
-const roles = { super_admin: 'Super Administrator', mdrrmo_admin: 'MDRRMO Administrator', evaluator: 'Evaluator', barangay_officer: 'Barangay Officer' };
+const state = { config: null, auth: null, firebaseUser: null, user: null, authReady: false, authBusy: false, authError: '', needsProfile: false, registrationDraft: {}, identityRequest: 0, public: {}, publicError: '', modules: [], references: {}, view: {}, renderId: 0 };
+const roles = { super_admin: 'Super Administrator', mdrrmo_admin: 'MDRRMO Administrator', evaluator: 'Evaluator', barangay_officer: 'Barangay Officer', user: 'User' };
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const id = value => encodeURIComponent(String(value ?? ''));
 const arr = value => Array.isArray(value) ? value : [];
@@ -17,6 +17,7 @@ const date = value => {
 const canAdmin = () => ['super_admin', 'mdrrmo_admin'].includes(state.user?.role);
 const canReview = () => ['super_admin', 'mdrrmo_admin', 'evaluator'].includes(state.user?.role);
 const isOfficer = () => state.user?.role === 'barangay_officer';
+const isRegularUser = () => state.user?.role === 'user';
 const uid = record => record?.id ?? record?.uid ?? '';
 const route = () => (location.hash.replace(/^#\/?/, '') || 'home').split('/').filter(Boolean);
 const privateRoutes = new Set(['dashboard', 'manage', 'assessments', 'analytics', 'reports', 'realtime', 'documents', 'users', 'profile', 'notifications', 'audit', 'settings', 'dashboard-map']);
@@ -26,10 +27,11 @@ async function api(path, options = {}) {
   if (state.firebaseUser) headers.Authorization = `Bearer ${await state.firebaseUser.getIdToken()}`;
   const response = await fetch(path, { ...options, headers, body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body });
   if (!response.ok) {
-    let message;
-    try { const error = await response.json(); message = error.error?.message || error.error || error.message; } catch { message = response.statusText; }
+    let message, code;
+    try { const error = await response.json(); message = error.error?.message || error.error || error.message; code = error.code; } catch { message = response.statusText; }
     const error = new Error(typeof message === 'string' ? message : `Request failed (${response.status}).`);
     error.status = response.status;
+    error.code = code;
     throw error;
   }
   if (options.raw) return response;
@@ -45,7 +47,7 @@ function toast(message, error = false) {
   state.toastTimer = setTimeout(() => { element.className = ''; }, 6000);
 }
 function friendlyError(error) {
-  const codes = { 'auth/invalid-credential': 'The email or password is incorrect.', 'auth/invalid-email': 'Enter a valid email address.', 'auth/too-many-requests': 'Too many attempts. Please wait before trying again.', 'auth/network-request-failed': 'Unable to connect. Check your internet connection and try again.', 'auth/user-disabled': 'This account is disabled. Contact the system administrator.', 'auth/operation-not-allowed': 'Email/password sign-in is not enabled in Firebase yet.' };
+  const codes = { 'auth/invalid-credential': 'The email or password is incorrect.', 'auth/invalid-email': 'Enter a valid email address.', 'auth/email-already-in-use': 'An account already uses this email. Sign in to access it or finish your registration.', 'auth/weak-password': 'Choose a password with at least 8 characters.', 'auth/password-does-not-meet-requirements': 'Choose a stronger password that meets the requirements shown.', 'auth/too-many-requests': 'Too many attempts. Please wait before trying again.', 'auth/network-request-failed': 'Unable to connect. Check your internet connection and try again.', 'auth/user-disabled': 'This account is disabled. Contact the system administrator.', 'auth/operation-not-allowed': 'Email/password sign-in is not enabled in Firebase yet.' };
   return codes[error?.code] || error?.message || 'Unable to complete this request.';
 }
 function badge(value) {
@@ -68,7 +70,7 @@ function setupNotice() {
 }
 function header(active) {
   const links = [['home', 'Home'], ['about', 'About'], ['municipality', 'Municipality'], ['guides', 'Guides'], ['map', 'Evacuation Map'], ['hotlines', 'Hotlines'], ['advisories', 'Advisories']];
-  return `<header class="topbar"><a class="brand" href="#/home" aria-label="Santa Maria DRRM home"><span class="seal">DRRM</span><span><strong>SM-DRRM DSS</strong><small>Santa Maria, Bulacan</small><small>Prepared by PUP Santa Maria, Bulacan Campus</small></span></a><button class="menu-button" data-action="toggle-nav" aria-controls="main-nav" aria-expanded="false" aria-label="Open navigation">☰</button><nav class="topnav" id="main-nav" aria-label="Main navigation">${links.map(([key, label]) => `<a href="#/${key}" class="${active === key ? 'active' : ''}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`).join('')}${state.user ? '<a class="btn" href="#/dashboard">Dashboard</a>' : '<a class="btn" href="#/login">Authorized Login</a>'}</nav></header>`;
+  return `<header class="topbar"><a class="brand" href="#/home" aria-label="Santa Maria DRRM home"><span class="seal">DRRM</span><span><strong>SM-DRRM DSS</strong><small>Santa Maria, Bulacan</small><small>Prepared by PUP Santa Maria, Bulacan Campus</small></span></a><button class="menu-button" data-action="toggle-nav" aria-controls="main-nav" aria-expanded="false" aria-label="Open navigation">☰</button><nav class="topnav" id="main-nav" aria-label="Main navigation">${links.map(([key, label]) => `<a href="#/${key}" class="${active === key ? 'active' : ''}"${active === key ? ' aria-current="page"' : ''}>${label}</a>`).join('')}${state.user ? '<a class="btn" href="#/dashboard">My dashboard</a>' : state.needsProfile ? '<a class="btn" href="#/register">Complete registration</a>' : `<a href="#/register"${active === 'register' ? ' aria-current="page"' : ''}>Register</a><a class="btn" href="#/login">Sign in</a>`}</nav></header>`;
 }
 function footer() {
   return '<footer class="footer"><div><strong>Santa Maria DRRM Decision Support System</strong><br>Disaster preparedness and risk reduction · Santa Maria, Bulacan</div><div>Prepared by PUP Santa Maria, Bulacan Campus<br>For preparedness planning. Follow authorized emergency advisories.</div></footer>';
@@ -76,6 +78,7 @@ function footer() {
 function sidebar(active, segment) {
   const menu = [['dashboard', 'Overview'], ['assessments', 'Preparedness Assessments'], ['analytics', 'Risk Analytics'], ['realtime', 'Hazard Monitoring'], ['dashboard-map', 'Evacuation Map']];
   const links = items => items.map(([key, label]) => `<a href="#/${key}" class="${active === key ? 'active' : ''}"${active === key ? ' aria-current="page"' : ''}>${e(label)}</a>`).join('');
+  if (isRegularUser()) return `<aside class="sidebar" id="dashboard-nav" aria-label="My account navigation"><div class="user-card"><strong>${e(state.user.full_name || state.user.email)}</strong><small>User account</small>${state.user.barangay_id ? `<small>${e(referenceLabel('barangays', state.user.barangay_id))}</small>` : ''}</div><div class="side-label">My account</div>${links([['dashboard', 'My preparedness hub'], ['profile', 'My profile']])}<div class="side-label">Community resources</div>${links([['advisories', 'Public advisories'], ['guides', 'Preparedness guides'], ['map', 'Evacuation map'], ['hotlines', 'Emergency directory']])}<button data-action="logout">Sign out</button></aside>`;
   return `<aside class="sidebar" id="dashboard-nav" aria-label="Dashboard navigation"><div class="user-card"><strong>${e(state.user.full_name || state.user.email)}</strong><small>${e(roles[state.user.role] || state.user.role)}</small>${state.user.barangay_id ? `<small>${e(referenceLabel('barangays', state.user.barangay_id))}</small>` : ''}</div><div class="side-label">Decision support</div>${links(menu)}<div class="side-label">Records & resources</div>${state.modules.map(module => `<a href="#/manage/${id(module.key)}" class="${active === 'manage' && segment === module.key ? 'active' : ''}">${e(module.title)}</a>`).join('')}${links([['documents', 'Documents & Evidence'], ['reports', 'Reports & Export'], ['notifications', 'Notifications']])}${state.user.role === 'super_admin' ? `<div class="side-label">Administration</div>${links([['users', 'Authorized Users'], ['settings', 'System Settings'], ['audit', 'Audit Logs']])}` : ''}<div class="side-label">Account</div>${links([['profile', 'My Profile']])}<button data-action="logout">Sign out</button></aside>`;
 }
 function renderLayout(content, active = 'home', segment = '') {
@@ -149,19 +152,42 @@ function mapPage(protectedView = false) {
 }
 
 function loginPage(recovery = false) {
-  return `<div class="login-wrap"><section class="panel"><span class="seal" aria-hidden="true">DRRM</span><span class="guide-tag">Authorized personnel</span><h1>${recovery ? 'Reset your password' : 'Welcome back.'}</h1><p class="muted">${recovery ? 'Use the email address associated with your authorized account.' : 'Sign in to your Santa Maria DRRM workspace.'}</p>${setupNotice()}${state.authError ? notice(state.authError, 'error') : ''}${state.user ? `<div class="auth-state"><p>You are signed in as ${e(state.user.full_name || state.user.email)}.</p><a class="btn" href="#/dashboard">Open dashboard</a></div>` : `<form data-form="${recovery ? 'recovery' : 'login'}"><div class="field"><label for="login-email">Email address</label><input id="login-email" name="email" type="email" autocomplete="username" required maxlength="254" placeholder="you@example.com"></div>${recovery ? '' : '<div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>'}<button class="btn"${!state.auth ? ' disabled' : ''}>${recovery ? 'Send reset email' : 'Sign in securely'}</button><div class="form-message" aria-live="polite"></div></form>`}<p class="small"><a href="#/${recovery ? 'login' : 'recovery'}">${recovery ? 'Back to sign in' : 'Forgot your password?'}</a></p><p class="security-note">Accounts are created by the system administrator. Contact your municipal administrator if you need access.</p></section></div>`;
+  return `<div class="login-wrap"><section class="panel"><span class="seal" aria-hidden="true">DRRM</span><span class="guide-tag">User and staff accounts</span><h1>${recovery ? 'Reset your password' : 'Welcome back.'}</h1><p class="muted">${recovery ? 'Use the email address associated with your account.' : 'Sign in to your Santa Maria DRRM account.'}</p>${setupNotice()}${state.authError ? notice(state.authError, 'error') : ''}${state.user ? `<div class="auth-state"><p>You are signed in as ${e(state.user.full_name || state.user.email)}.</p><a class="btn" href="#/dashboard">Open my dashboard</a></div>` : state.needsProfile && !recovery ? `<div class="auth-state"><p>Finish the profile for ${e(state.firebaseUser.email)} to continue.</p><a class="btn" href="#/register">Complete registration</a><button class="btn outline" data-action="logout">Use another account</button></div>` : `<form data-form="${recovery ? 'recovery' : 'login'}"><div class="field"><label for="login-email">Email address</label><input id="login-email" name="email" type="email" autocomplete="username" required maxlength="254" placeholder="you@example.com"></div>${recovery ? '' : '<div class="field"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>'}<button class="btn"${!state.auth || !state.authReady ? ' disabled' : ''}>${recovery ? 'Send reset email' : 'Sign in securely'}</button><div class="form-message" aria-live="polite"></div></form>`}<p class="small"><a href="#/${recovery ? 'login' : 'recovery'}">${recovery ? 'Back to sign in' : 'Forgot your password?'}</a></p>${!state.user && !recovery ? '<p class="small">New here? <a href="#/register">Create a user account</a></p>' : ''}<p class="security-note">Community members can register a user account. Administrators manage staff roles and access.</p></section></div>`;
+}
+
+function registerPage() {
+  if (state.user) return `<div class="login-wrap"><section class="panel"><h1>Your account is ready.</h1><p>You are signed in as ${e(state.user.full_name || state.user.email)}.</p><a class="btn" href="#/dashboard">Open my dashboard</a></section></div>`;
+  if (state.firebaseUser && !state.needsProfile && state.authError) return `<div class="login-wrap"><section class="panel"><h1>Account access</h1>${notice(state.authError, 'error')}<button class="btn" data-action="logout">Sign out and use another account</button></section></div>`;
+  const completing = Boolean(state.firebaseUser);
+  const draft = state.registrationDraft;
+  const barangays = publicList('barangays').filter(row => !row.status || row.status === 'Active');
+  return `<div class="login-wrap register-wrap"><section class="panel"><span class="seal" aria-hidden="true">DRRM</span><span class="guide-tag">Community account</span><h1>${completing ? 'Complete your registration' : 'Create your account'}</h1><p class="muted">Keep your profile and community preparedness resources in one place.</p>${setupNotice()}${state.authError ? notice(state.authError, 'error') : ''}${completing ? notice('Your sign-in account is ready. Complete the profile below to finish registration.', 'info') : ''}<form data-form="register"><div class="field"><label for="register-name">Full name *</label><input id="register-name" name="full_name" autocomplete="name" required minlength="2" maxlength="100" value="${e(draft.full_name || state.firebaseUser?.displayName || '')}"></div><div class="field"><label for="register-email">Email address *</label><input id="register-email" name="email" type="email" autocomplete="email" required maxlength="254" value="${e(state.firebaseUser?.email || draft.email || '')}"${completing ? ' readonly' : ''}></div>${completing ? '' : '<div class="form-grid"><div class="field"><label for="register-password">Password *</label><input id="register-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="password-hint"><span class="hint" id="password-hint">Use at least 8 characters.</span></div><div class="field"><label for="register-confirm">Confirm password *</label><input id="register-confirm" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></div></div>'}<div class="form-grid"><div class="field"><label for="register-barangay">Barangay <span class="muted">(optional)</span></label><select id="register-barangay" name="barangay_id"><option value="">Select your barangay</option>${barangays.map(row => `<option value="${e(uid(row))}"${String(draft.barangay_id || '') === String(uid(row)) ? ' selected' : ''}>${e(row.name)}</option>`).join('')}</select></div><div class="field"><label for="register-contact">Contact number <span class="muted">(optional)</span></label><input id="register-contact" name="contact_number" type="tel" autocomplete="tel" maxlength="30" value="${e(draft.contact_number || '')}"></div></div><button class="btn"${!state.auth || !state.authReady ? ' disabled' : ''}>${completing ? 'Complete registration' : 'Create user account'}</button><div class="form-message" aria-live="polite"></div></form><p class="small">${completing ? '<button class="link" data-action="logout">Sign out and use another account</button>' : 'Already have an account? <a href="#/login">Sign in</a>'}</p><p class="security-note">Your user account gives you community preparedness information and access to your own profile. Staff access is assigned by an administrator.</p></section></div>`;
 }
 
 function protectedGate() {
   if (!state.authReady) return loading();
-  return `<div class="container">${pageTitle('Authorized access', 'Sign in with an account assigned to this system.')}${setupNotice()}${state.authError ? notice(state.authError, 'error') : ''}<a class="btn" href="#/login">Go to sign in</a>${state.firebaseUser ? '<button class="btn outline" data-action="logout">Sign out</button>' : ''}</div>`;
+  return `<div class="container">${pageTitle(state.needsProfile ? 'Finish your registration' : 'Sign in to continue', state.needsProfile ? 'Complete your profile to open your account.' : 'Use your user or staff account.')}${setupNotice()}${state.authError ? notice(state.authError, 'error') : ''}<div class="actions"><a class="btn" href="#/${state.needsProfile ? 'register' : 'login'}">${state.needsProfile ? 'Complete registration' : 'Go to sign in'}</a>${state.firebaseUser ? '<button class="btn outline" data-action="logout">Sign out</button>' : '<a class="btn outline" href="#/register">Create an account</a>'}</div></div>`;
 }
 
 async function loadIdentity() {
-  if (!state.firebaseUser) { state.user = null; state.modules = []; state.references = {}; return; }
-  const [me, modulesResult, referencesResult] = await Promise.all([api('/api/me'), api('/api/modules'), api('/api/references')]);
-  state.user = me.user || me;
-  state.modules = (Array.isArray(modulesResult.modules) ? modulesResult.modules : Object.entries(modulesResult.modules || {}).map(([key, value]) => ({ key, ...value }))).filter(module => module.collection !== 'documents' && module.key !== 'documents').filter(module => !module.roles?.length || module.roles.includes(state.user.role));
+  const request = ++state.identityRequest;
+  const currentUid = state.firebaseUser?.uid;
+  if (!currentUid) { state.user = null; state.modules = []; state.references = {}; state.needsProfile = false; return; }
+  let me;
+  try { me = await api('/api/me'); }
+  catch (error) {
+    if (request !== state.identityRequest || currentUid !== state.firebaseUser?.uid) return;
+    if (error.code === 'REGISTRATION_REQUIRED') { state.user = null; state.modules = []; state.references = { barangays: publicList('barangays') }; state.needsProfile = true; return; }
+    throw error;
+  }
+  if (request !== state.identityRequest || currentUid !== state.firebaseUser?.uid) return;
+  const user = me.user || me;
+  state.needsProfile = false;
+  if (user.role === 'user') { state.user = user; state.modules = []; state.references = { barangays: publicList('barangays') }; return; }
+  const [modulesResult, referencesResult] = await Promise.all([api('/api/modules'), api('/api/references')]);
+  if (request !== state.identityRequest || currentUid !== state.firebaseUser?.uid) return;
+  state.user = user;
+  state.modules = (Array.isArray(modulesResult.modules) ? modulesResult.modules : Object.entries(modulesResult.modules || {}).map(([key, value]) => ({ key, ...value }))).filter(module => module.collection !== 'documents' && module.key !== 'documents').filter(module => !module.roles?.length || module.roles.includes(user.role));
   state.references = referencesResult.references || referencesResult;
 }
 
@@ -217,6 +243,11 @@ function dashboard(data) {
   const stats = data.stats || {};
   const cards = [['Barangays covered', stats.barangays ?? (isOfficer() ? 1 : arr(state.references.barangays).length)], ['Validated assessments', stats.validated_assessments ?? submissions.filter(row => row.status === 'Validated').length], ['Pending validation', stats.pending_assessments ?? submissions.filter(row => ['Submitted', 'For Validation'].includes(row.status)).length], ['Critical risk results', stats.critical_risk ?? rows.filter(row => row.risk_level === 'Critical Risk').length]];
   return `${pageTitle('Preparedness monitoring', 'Assessment, resource readiness, and intervention priorities.', '<a class="btn" href="#/assessments">Open assessments →</a>')}<div class="stat-grid">${cards.map(([label, value]) => stat(label, number(value))).join('')}</div><section class="panel"><div class="section-title"><div><h2>Risk priority results</h2><p>Validated assessments and recorded local conditions.</p></div><a href="#/analytics">View analytics →</a></div>${riskTable(rows.slice(0, 10))}</section><div class="grid two spaced"><section class="panel"><h2>Next actions</h2><p class="muted">Keep hazard, population, resource, and incident records current before evaluating barangay preparedness.</p><div class="actions"><a href="#/assessments" class="btn outline">Assessment workflow</a><a href="#/reports" class="btn outline">Export reports</a></div></section><section class="panel"><h2>Decision support reminder</h2><p class="muted">Scores organize preparedness priorities from encoded records. Authorized MDRRMO staff must validate the results and issue official emergency instructions.</p></section></div>`;
+}
+
+function userDashboard() {
+  const barangay = state.user.barangay_id ? referenceLabel('barangays', state.user.barangay_id) : 'Not selected';
+  return `${pageTitle('My preparedness hub', `Welcome, ${state.user.full_name || 'community member'}.`, '<a class="btn outline" href="#/profile">My profile</a>')}${state.publicError ? notice(state.publicError, 'error') : ''}<section class="panel account-summary"><div><span class="guide-tag">My community account</span><h2>${e(state.user.full_name || state.user.email)}</h2><p class="muted">${e(state.user.email)}</p></div><dl class="definition"><dt>Account role</dt><dd>User</dd><dt>Barangay</dt><dd>${e(barangay)}</dd></dl></section><div class="grid three spaced">${[['guides', 'Preparedness guides', 'Plan your household supplies and learn what to do before, during, and after an emergency.'], ['map', 'Evacuation map', 'Find published evacuation centers and confirm current availability with the office.'], ['hotlines', 'Emergency directory', 'Keep published municipal and barangay emergency contacts within reach.']].map(([key, title, detail]) => `<article class="card"><h2>${e(title)}</h2><p>${e(detail)}</p><a class="card-link" href="#/${key}">Open ${e(title.toLowerCase())}</a></article>`).join('')}</div><section class="panel spaced"><div class="section-title"><div><h2>Public advisories</h2><p>Published community updates and preparedness reminders.</p></div><a href="#/advisories">View all advisories</a></div>${advisoryList(publicList('announcements').slice(0, 4))}</section>`;
 }
 function analyticsPage(data) {
   const rows = analyticsRows(data);
@@ -310,7 +341,13 @@ async function render() {
   if (privateRoutes.has(active) && !state.user) { renderLayout(protectedGate(), active, segment); return; }
   if (!privateRoutes.has(active)) {
     state.view.title = active === 'home' ? 'Preparedness & Decision Support' : titleCase(active);
-    renderLayout(active === 'login' || active === 'recovery' ? loginPage(active === 'recovery') : publicPage(active), active, segment);
+    renderLayout(active === 'register' ? registerPage() : active === 'login' || active === 'recovery' ? loginPage(active === 'recovery') : publicPage(active), active, segment);
+    return;
+  }
+  if (isRegularUser()) {
+    if (active === 'dashboard') { state.view.title = 'My preparedness hub'; renderLayout(userDashboard(), active, segment); }
+    else if (active === 'profile') renderLayout(profilePage(), active, segment);
+    else renderLayout(`${pageTitle('Page unavailable', 'Your account gives you community preparedness resources and your own profile.')}<a class="btn" href="#/dashboard">Open my preparedness hub</a>`, active, segment);
     return;
   }
   renderLayout(loading(), active, segment);
@@ -371,7 +408,7 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'toggle-nav') { const nav = document.getElementById('main-nav'); const open = nav.classList.toggle('open'); button.setAttribute('aria-expanded', String(open)); return; }
     if (action === 'toggle-sidebar') { const side = document.getElementById('dashboard-nav'); const open = side.classList.toggle('open'); button.setAttribute('aria-expanded', String(open)); return; }
-    if (action === 'logout') { await signOut(state.auth); state.user = null; state.modules = []; state.references = {}; location.hash = '#/login'; return; }
+    if (action === 'logout') { await signOut(state.auth); state.user = null; state.modules = []; state.references = {}; state.needsProfile = false; state.registrationDraft = {}; location.hash = '#/login'; return; }
     if (action === 'add-record') { state.view.editor = 'new'; redraw(); document.querySelector('.editor input,.editor select')?.focus(); return; }
     if (action === 'edit-record') { state.view.editor = state.view.records.find(row => String(uid(row)) === recordId); redraw(); document.querySelector('.editor input,.editor select')?.focus(); return; }
     if (action === 'close-editor') { state.view.editor = null; redraw(); return; }
@@ -446,12 +483,44 @@ document.addEventListener('submit', async event => {
   const message = form.querySelector('.form-message'); if (message) message.innerHTML = '';
   const data = new FormData(form);
   const values = Object.fromEntries(data.entries());
+  let managesAuth = false;
   try {
     const kind = form.dataset.form;
+    if (['login', 'register'].includes(kind) && state.authBusy) throw new Error('An account request is still running. Please wait.');
     if (kind === 'login') {
       if (!state.auth) throw new Error('Firebase sign-in has not been configured.');
-      await signInWithEmailAndPassword(state.auth, values.email.trim(), values.password);
-      await loadIdentity(); state.authError = ''; location.hash = '#/dashboard'; return;
+      managesAuth = true;
+      state.authBusy = true;
+      const credential = await signInWithEmailAndPassword(state.auth, values.email.trim(), values.password);
+      state.firebaseUser = credential.user;
+      await loadIdentity(); state.authReady = true; state.authError = ''; location.hash = state.needsProfile ? '#/register' : '#/dashboard'; return;
+    }
+    if (kind === 'register') {
+      if (!state.auth || !state.authReady) throw new Error('Account registration is not ready. Please wait and try again.');
+      const full_name = values.full_name.trim();
+      if (full_name.length < 2 || full_name.length > 100) throw new Error('Enter a full name between 2 and 100 characters.');
+      state.registrationDraft = { full_name, email: values.email.trim(), barangay_id: values.barangay_id || '', contact_number: String(values.contact_number || '').trim() };
+      if (!state.firebaseUser) {
+        if (String(values.password || '').length < 8) throw new Error('Choose a password with at least 8 characters.');
+        if (values.password !== values.confirm_password) throw new Error('The passwords do not match.');
+      }
+      managesAuth = true;
+      state.authBusy = true;
+      state.authError = '';
+      if (!state.firebaseUser) {
+        const credential = await createUserWithEmailAndPassword(state.auth, values.email.trim(), values.password);
+        state.firebaseUser = credential.user;
+        state.needsProfile = true;
+      }
+      await updateProfile(state.firebaseUser, { displayName: full_name });
+      await api('/api/register', { method: 'POST', body: { full_name, barangay_id: values.barangay_id || null, contact_number: String(values.contact_number || '').trim() } });
+      await loadIdentity();
+      state.authReady = true;
+      state.authError = '';
+      state.registrationDraft = {};
+      toast('Your user account is ready.');
+      location.hash = '#/dashboard';
+      return;
     }
     if (kind === 'recovery') {
       await sendPasswordResetEmail(state.auth, values.email.trim());
@@ -498,8 +567,12 @@ document.addEventListener('submit', async event => {
     }
     if (kind === 'profile') { await api('/api/me', { method: 'PATCH', body: { full_name: values.full_name.trim(), contact_number: values.contact_number.trim() } }); await loadIdentity(); toast('Profile updated.'); await render(); return; }
     if (kind === 'settings') { await api('/api/settings', { method: 'PATCH', body: { settings: values } }); toast('Settings saved.'); await refreshPublic(); await render(); }
-  } catch (error) { showFormMessage(form, friendlyError(error)); }
-  finally { buttons.forEach(button => { if (button.isConnected) button.disabled = false; }); }
+  } catch (error) {
+    if (managesAuth) state.authError = friendlyError(error);
+    if (form.dataset.form === 'register' && state.firebaseUser && state.needsProfile) { state.authError = friendlyError(error); state.authReady = true; await render(); }
+    else showFormMessage(form, friendlyError(error));
+  }
+  finally { if (managesAuth) state.authBusy = false; buttons.forEach(button => { if (button.isConnected) button.disabled = false; }); }
 });
 
 window.addEventListener('hashchange', () => { render(); window.scrollTo({ top: 0, behavior: 'instant' }); });
@@ -512,10 +585,17 @@ async function boot() {
       state.auth = getAuth(initializeApp(state.config.firebase));
       onAuthStateChanged(state.auth, async user => {
         state.firebaseUser = user;
+        if (state.authBusy) { state.authReady = true; return; }
+        state.user = null;
+        state.modules = [];
+        state.references = {};
+        state.authReady = false;
+        state.needsProfile = false;
         state.authError = '';
         try { await loadIdentity(); }
         catch (error) { state.user = null; state.modules = []; state.authError = friendlyError(error); }
         state.authReady = true;
+        if (state.needsProfile && (privateRoutes.has(route()[0]) || route()[0] === 'login')) location.hash = '#/register';
         await render();
       });
     } else state.authReady = true;
